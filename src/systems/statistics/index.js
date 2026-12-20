@@ -1,10 +1,8 @@
 'use strict';
 
-const { ChannelType } = require('discord.js');
 const env = require('../../config/env');
 const { CHANNELS, STATS_INTERVAL_MS } = require('../../config/constants');
 const { embed } = require('../../utils/embeds');
-const { ts } = require('../../utils/discord');
 const { upsertPanel } = require('../../utils/panels');
 const logger = require('../../utils/logger');
 
@@ -15,50 +13,32 @@ async function collect(client) {
   // Le décompte des membres en ligne vient de l'API (withCounts) : aucun intent privilégié de présence requis.
   const fetched = await client.guilds.fetch({ guild: env.GUILD_ID, withCounts: true, force: true });
   const guild = client.guilds.cache.get(env.GUILD_ID) ?? fetched;
-
-  let members = guild.members.cache;
-  try {
-    members = await guild.members.fetch();
-  } catch (error) {
-    logger.warn(`Statistiques : liste des membres incomplète (${error.message}), utilisation du cache`);
-  }
-
-  const bots = members.filter((member) => member.user.bot).size;
   const voiceStates = guild.voiceStates.cache.filter((state) => state.channelId);
 
   return {
     guild,
     total: guild.memberCount,
-    humans: Math.max(0, guild.memberCount - bots),
-    bots,
     online: fetched.approximatePresenceCount ?? null,
     inVoice: voiceStates.size,
     streaming: voiceStates.filter((state) => state.streaming).size,
     boosts: guild.premiumSubscriptionCount ?? 0,
-    boostTier: guild.premiumTier ?? 0,
-    channels: guild.channels.cache.filter((channel) => channel.type !== ChannelType.GuildCategory).size,
-    roles: Math.max(0, guild.roles.cache.size - 1),
-    emojis: guild.emojis.cache.size,
   };
 }
 
+/**
+ * Reproduit le panneau de référence : titre en gras, cinq lignes « libellé en italique : valeur en gras »,
+ * miniature à droite. Sans footer ni horodatage, comme sur la capture.
+ */
 function buildPayload(stats) {
-  const format = (n) => (n === null ? '—' : n.toLocaleString('fr-FR'));
-  const line = (label, value) => `*${label} :* **${value}**`;
+  const value = (n) => (n === null || n === undefined ? '—' : String(n));
+  const line = (label, n) => `*${label} :* **${value(n)}**`;
 
   const lines = [
-    line('Membres', format(stats.total)),
-    line('Humains', format(stats.humans)),
-    line('Bots', format(stats.bots)),
-    line('En ligne', format(stats.online)),
-    line('En vocal', format(stats.inVoice)),
-    line('En stream', format(stats.streaming)),
-    line('Boosts', format(stats.boosts)),
-    line('Niveau de boost', stats.boostTier),
-    line('Salons', format(stats.channels)),
-    line('Rôles', format(stats.roles)),
-    line('Émojis', format(stats.emojis)),
-    line('Serveur créé', ts(stats.guild.createdAt, 'D')),
+    line('Membres', stats.total),
+    line('En ligne', stats.online),
+    line('En vocal', stats.inVoice),
+    line('En stream', stats.streaming),
+    line('Boosts', stats.boosts),
   ];
 
   return {
@@ -67,7 +47,7 @@ function buildPayload(stats) {
         title: TITLE,
         description: lines.join('\n'),
         thumbnail: stats.guild.iconURL({ size: 256 }) ?? undefined,
-        timestamp: true,
+        footer: false,
       }),
     ],
     allowedMentions: { parse: [] },
@@ -90,6 +70,7 @@ async function update(client) {
 module.exports = {
   name: 'statistics',
   update,
+  buildPayload,
   tasks: [
     {
       name: 'stats-panel',
