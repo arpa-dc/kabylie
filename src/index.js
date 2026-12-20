@@ -22,6 +22,7 @@ async function main() {
       GatewayIntentBits.MessageContent, // privilégié (anti-liens)
       GatewayIntentBits.GuildVoiceStates,
       GatewayIntentBits.GuildModeration,
+      GatewayIntentBits.GuildInvites,
     ],
     allowedMentions: { parse: [], repliedUser: false },
   });
