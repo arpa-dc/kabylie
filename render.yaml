@@ -1,0 +1,49 @@
+# Blueprint Render pour le bot /kabylie.
+# La base PostgreSQL se crée à la main dans le tableau de bord (voir README) ; son URL est ensuite
+# saisie dans DATABASE_URL. Vérifiez les offres et tarifs actuels sur la page "Pricing" de Render :
+# un bot Discord doit tourner en permanence, il lui faut donc une instance qui ne se met pas en veille.
+services:
+  # Processus permanent : le bot Discord + un petit serveur HTTP (/health, /internal/tick).
+  - type: web
+    name: kabylie-bot
+    runtime: node
+    plan: starter
+    region: frankfurt
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: DISCORD_TOKEN
+        sync: false
+      - key: CLIENT_ID
+        sync: false
+      - key: GUILD_ID
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: CRON_SECRET
+        generateValue: true
+      - key: LOG_LEVEL
+        value: info
+
+  # Filet de sécurité : toutes les 15 minutes, demande au bot d'exécuter les tâches dues.
+  # Il ne remplace PAS le processus du bot : il appelle simplement son serveur HTTP.
+  - type: cron
+    name: kabylie-bot-tick
+    runtime: node
+    plan: starter
+    region: frankfurt
+    schedule: "*/15 * * * *"
+    buildCommand: echo "Rien à construire"
+    startCommand: curl -fsS --max-time 60 -X POST -H "x-cron-secret:$CRON_SECRET" "$BOT_URL/internal/tick"
+    envVars:
+      - key: BOT_URL
+        sync: false # ex. https://kabylie-bot.onrender.com
+      - key: CRON_SECRET
+        fromService:
+          type: web
+          name: kabylie-bot
+          envVarKey: CRON_SECRET

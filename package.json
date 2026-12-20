@@ -1,0 +1,24 @@
+{
+  "name": "kabylie-bot",
+  "version": "1.0.0",
+  "description": "Bot Discord sur mesure pour le serveur communautaire /kabylie",
+  "private": true,
+  "main": "src/index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "migrate": "node src/database/migrate.js",
+    "deploy:commands": "node scripts/deployCommands.js",
+    "test": "node tests/run.js"
+  },
+  "dependencies": {
+    "discord.js": "^14.16.3",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.1",
+    "luxon": "^3.5.0",
+    "node-cron": "^3.0.3",
+    "pg": "^8.13.1"
+  }
+}
