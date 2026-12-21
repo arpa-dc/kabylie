@@ -22,10 +22,13 @@ function walk(dir) {
   return files;
 }
 
-/** Charge et valide tous les modules de commandes (partagé avec scripts/deployCommands.js). */
+/**
+ * Charge et valide tous les modules de commandes (partagé avec scripts/deployCommands.js).
+ * Si deux fichiers définissent la même commande, le bot démarre quand même : le fichier nommé comme la commande
+ * (ex. unbl.js pour /unbl) est conservé, l'autre est ignoré et signalé dans les logs.
+ */
 function loadCommandModules() {
-  const modules = [];
-  const names = new Set();
+  const kept = new Map(); // nom de commande -> { mod, label, file }
 
   for (const file of walk(COMMANDS_DIR)) {
     const mod = require(file);
@@ -34,12 +37,23 @@ function loadCommandModules() {
     if (!mod?.data || typeof mod.execute !== 'function') {
       throw new Error(`Commande invalide (data et execute requis) : ${label}`);
     }
+
     const name = mod.data.name;
-    if (names.has(name)) throw new Error(`Commande en double : /${name} (${label})`);
-    names.add(name);
-    modules.push(mod);
+    const previous = kept.get(name);
+    if (!previous) {
+      kept.set(name, { mod, label, file });
+      continue;
+    }
+
+    const canonical = (entryFile) => path.basename(entryFile, '.js') === name;
+    const replace = canonical(file) && !canonical(previous.file);
+    const ignored = replace ? previous.label : label;
+    const used = replace ? label : previous.label;
+    logger.warn(`Commande en double : /${name} est définie dans ${previous.label} et dans ${label}. Fichier utilisé : ${used}. Fichier IGNORÉ (à supprimer) : ${ignored}`);
+    if (replace) kept.set(name, { mod, label, file });
   }
-  return modules;
+
+  return [...kept.values()].map((entry) => entry.mod);
 }
 
 function loadCommands(client) {
