@@ -21,4 +21,15 @@ function resolveTarget(interaction) {
   return { id: rawId, user: null };
 }
 
-module.exports = { auditReason, resolveTarget };
+/** Le membre est-il banni du serveur ? (nécessite la permission « Bannir des membres ») */
+async function isBanned(guild, userId) {
+  try {
+    await guild.bans.fetch(userId);
+    return true;
+  } catch (error) {
+    if (error.code === 10026) return false; // Unknown Ban
+    throw error;
+  }
+}
+
+module.exports = { auditReason, resolveTarget, isBanned };
