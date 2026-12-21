@@ -5,14 +5,15 @@ const blacklist = require('../../database/repositories/blacklist');
 const logs = require('../../systems/logs');
 const { embed } = require('../../utils/embeds');
 const { UserError } = require('../../utils/errors');
-const { auditReason, resolveTarget } = require('../../utils/moderation');
-const { assertBotPermissions } = require('../../utils/permissions');
+const { fetchMember } = require('../../utils/discord');
+const { auditReason, resolveTarget, isBanned } = require('../../utils/moderation');
+const { assertBotPermissions, assertCanModerate } = require('../../utils/permissions');
 
 module.exports = {
   access: 'admin',
   data: new SlashCommandBuilder()
-    .setName('unbl')
-    .setDescription('Retire un membre de la blacklist et le débannit du serveur.')
+    .setName('bl')
+    .setDescription('Blackliste un membre : bannissement du serveur et accès coupé aux fonctionnalités du bot.')
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .setContexts(InteractionContextType.Guild)
     .addUserOption((o) => o.setName('membre').setDescription('Membre concerné'))
@@ -25,28 +26,43 @@ module.exports = {
     const target = resolveTarget(interaction);
     const reason = interaction.options.getString('raison');
 
-    assertBotPermissions(interaction.guild, ['BanMembers']);
-    const removed = await blacklist.remove(interaction.guildId, target.id);
+    if (target.id === interaction.user.id) throw new UserError('Vous ne pouvez pas vous blacklister vous-même.');
+    if (target.id === interaction.client.user.id || target.user?.bot) throw new UserError('Un bot ne peut pas être blacklisté.');
 
-    let unbanned = false;
-    try {
-      await interaction.guild.members.unban(target.id, auditReason(interaction, reason));
-      unbanned = true;
-    } catch (error) {
-      if (error.code !== 10026) throw error; // 10026 : le membre n'était pas banni
+    const guild = interaction.guild;
+    const member = await fetchMember(guild, target.id);
+    if (member) assertCanModerate(interaction, member);
+    assertBotPermissions(guild, ['BanMembers']);
+    if (member && !member.bannable) throw new UserError('Je ne peux pas bannir ce membre : son rôle est supérieur ou égal au mien.');
+
+    const alreadyBanned = await isBanned(guild, target.id);
+    const entry = await blacklist.add({
+      guildId: interaction.guildId,
+      userId: target.id,
+      reason,
+      authorId: interaction.user.id,
+    });
+    if (!entry && alreadyBanned) throw new UserError('Ce membre est déjà blacklisté et banni.');
+
+    if (!alreadyBanned) {
+      try {
+        await guild.members.ban(target.id, { reason: auditReason(interaction, reason) });
+      } catch (error) {
+        if (entry) await blacklist.remove(interaction.guildId, target.id); // pas de blacklist sans bannissement
+        throw error;
+      }
     }
-    if (!removed && !unbanned) throw new UserError("Ce membre n'est pas dans la blacklist et n'est pas banni.");
 
-    await logs.log(interaction.guild, {
-      action: 'unbl',
+    await logs.log(guild, {
+      action: 'bl',
       authorId: interaction.user.id,
       targetId: target.id,
       reason,
-      details: unbanned ? 'Débanni du serveur' : 'Non banni',
+      details: alreadyBanned ? 'Déjà banni du serveur' : 'Banni du serveur',
     });
 
     await interaction.editReply({
-      embeds: [embed({ description: `<@${target.id}> a été retiré de la blacklist${unbanned ? ' et débanni du serveur' : ''}.` })],
+      embeds: [embed({ description: `<@${target.id}> a été ajouté à la blacklist et banni du serveur.` })],
     });
   },
 };
