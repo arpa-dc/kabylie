@@ -55,11 +55,15 @@ let n = 0; const ok = (m) => console.log('  ok  ' + m);
 
   // ---- Modération
   const rolePos = (p) => ({ position: p, comparePositionTo(o) { return this.position - o.position; } });
-  const mkMember = (id, pos, perms = new PermissionsBitField(), extra = {}) => ({ id, roles: { highest: rolePos(pos), cache: new Collection(extra.roles ?? []) }, permissions: perms, moderatable: true, kickable: true,
+  const mkMember = (id, pos, perms = new PermissionsBitField(), extra = {}) => ({ id, roles: { highest: rolePos(pos), cache: new Collection(extra.roles ?? []) }, permissions: perms, moderatable: true, kickable: true, bannable: true,
     isCommunicationDisabled: () => false, timeout: async function (ms) { this.lastTimeout = ms; }, kick: async function () { this.kicked = true; }, user: { id, tag: id } });
   const target = mkMember('t1', 3); const adminT = mkMember('t2', 3, new PermissionsBitField(PermissionFlagsBits.Administrator)); const high = mkMember('t3', 50);
   const members = new Map([['t1', target], ['t2', adminT], ['t3', high], ['actor', mkMember('actor', 10)]]);
   const mg = { id: G, ownerId: 'owner', members: { me: { id: 'BOT', roles: { highest: rolePos(30) }, permissions: ALL, id2: 1 }, fetch: async (id) => { if (!members.has(id)) { const e = new Error('x'); e.code = 10007; throw e; } return members.get(id); } }, channels: { cache: new Collection() } };
+  const banned = new Set();
+  mg.members.ban = async (id) => { banned.add(id); };
+  mg.members.unban = async (id) => { if (!banned.has(id)) { const e = new Error('Unknown Ban'); e.code = 10026; throw e; } banned.delete(id); };
+  mg.bans = { fetch: async (id) => { if (!banned.has(id)) { const e = new Error('Unknown Ban'); e.code = 10026; throw e; } return {}; } };
   const modI = (name, opts, over = {}) => { const out = []; return { out, guild: mg, guildId: G, commandName: name, user: { id: 'actor', tag: 'actor#1' }, member: members.get('actor'), memberPermissions: new PermissionsBitField(), replied: false, deferred: false, client: { user: { id: 'BOT' } },
     options: { getUser: (k) => (opts[k] ? { id: opts[k], bot: false } : null), getString: (k) => opts[k] ?? null, getSubcommand: () => '' },
     deferReply: async function () { this.deferred = true; }, editReply: async (p) => out.push(p), reply: async (p) => out.push(p), followUp: async (p) => out.push(p),
@@ -82,13 +86,36 @@ let n = 0; const ok = (m) => console.log('  ok  ' + m);
   r = await cmd('kick', { membre: 't1', raison: 'test' }, adm); assert.ok(target.kicked);
   r = await cmd('untimeout', { membre: 't1' }, adm); assert.match(err(r), /pas exclu/);
   target.isCommunicationDisabled = () => true; r = await cmd('untimeout', { membre: 't1' }, adm); assert.strictEqual(target.lastTimeout, null);
-  r = await cmd('bl', { membre: 't1', raison: 'spam' }, adm); r = await cmd('bl', { membre: 't1' }, adm); assert.match(err(r), /déjà/);
+  r = await cmd('bl', { membre: 't1', raison: 'spam' }, adm); assert.ok(banned.has('t1'), '/bl bannit du serveur'); r = await cmd('bl', { membre: 't1' }, adm); assert.match(err(r), /déjà blacklisté et banni/);
   r = await cmd('listebl', {}, adm); assert.ok(r.out[0].embeds[0].toJSON().description.includes('t1'));
   // pagination (25 entrées)
   for (let k = 0; k < 24; k++) await require(P + 'database/repositories/blacklist').add({ guildId: G, userId: `9${k}`, authorId: 'a' });
   const view = await require(P + 'systems/moderation/blacklistView').buildPage(G, 1); assert.ok(view.embeds[0].toJSON().description.includes('page 2/3'));
-  view.components[0].toJSON(); r = await cmd('unbl', { membre: 't1' }, adm); r = await cmd('unbl', { membre: 't1' }, adm); assert.match(err(r), /pas dans la blacklist/);
+  view.components[0].toJSON(); r = await cmd('unbl', { membre: 't1' }, adm); assert.ok(!banned.has('t1'), '/unbl débannit'); r = await cmd('unbl', { membre: 't1' }, adm); assert.match(err(r), /pas dans la blacklist/);
+  // blacklist d'un ancien membre par identifiant, puis échec de bannissement : pas de blacklist orpheline
+  r = await cmd('bl', { id: '123456789012345678' }, adm); assert.ok(banned.has('123456789012345678'), 'bannissement par identifiant (membre parti)');
+  const realBan = mg.members.ban;
+  mg.members.ban = async () => { const e = new Error('Missing Permissions'); e.code = 50013; throw e; };
+  await cmd('bl', { id: '223456789012345679' }, adm); assert.ok(!(await require(P + 'database/repositories/blacklist').isBlacklisted(G, '223456789012345679')), 'ban impossible : aucune blacklist orpheline');
+  mg.members.ban = realBan;
   assert.ok((await db.query("SELECT COUNT(*)::int n FROM action_logs WHERE action IN ('timeout','untimeout','kick','bl','unbl')")).rows[0].n >= 5);
+  // Rôle modérateur : toute la modération, mais pas la configuration réservée aux administrateurs
+  const modMember = () => mkMember('actor', 10, new PermissionsBitField(), { roles: [[C.ROLES.MOD, {}]] });
+  members.get('t1').isCommunicationDisabled = () => false;
+  r = await cmd('timeout', { membre: 't1', duree: '5m' }, { member: modMember() }); assert.strictEqual(target.lastTimeout, 300000);
+  r = await cmd('untimeout', { membre: 't1' }, { member: modMember() }); assert.match(err(r), /pas exclu/, 'untimeout autorisé (refus métier, pas de refus de droits)');
+  r = await cmd('bl', { membre: 't1', raison: 'x' }, { member: modMember() }); assert.match(err(r), /permission/, '/bl réservé aux administrateurs');
+  r = await cmd('kick', { membre: 't1' }, { member: modMember() }); assert.match(err(r), /permission/, '/kick réservé aux administrateurs');
+  await cmd('bl', { membre: 't1', raison: 'x' }, adm); // ajouté par un admin pour tester la suite
+  r = await cmd('listebl', {}, { member: modMember() }); assert.ok(r.out[0].embeds[0].toJSON().description.includes('t1'));
+  r = await cmd('unbl', { membre: 't1' }, { member: modMember() }); assert.match(err(r), /permission/, '/unbl réservé aux administrateurs (il débannit)'); assert.ok(banned.has('t1'));
+  for (const name of ['kick', 'bl', 'unbl', 'logs', 'ticket', 'giveaway', 'antilinks', 'voice', 'stats', 'boosterrole', 'ping']) {
+    r = await cmd(name, {}, { member: modMember() }); assert.match(err(r), /permission/, `/${name} reste réservé aux administrateurs`);
+  }
+  const lockCmd = client.commands.get('lock'), unlockCmd = client.commands.get('unlock');
+  assert.strictEqual(lockCmd.access, 'moderator'); assert.strictEqual(unlockCmd.access, 'moderator');
+  for (const name of ['listebl', 'lock', 'unlock']) assert.ok(client.commands.get(name).data.toJSON().default_member_permissions == null, `/${name} visible pour le rôle`);
+  r = await cmd('lock', {}, { member: mkMember('actor', 10, new PermissionsBitField(), { roles: [[C.ROLES.TIMEOUT_MOD, {}]] }) }); assert.match(err(r), /permission/, 'le rôle timeout ne peut toujours pas /lock');
   ok('modération : droits (admin / rôle supplémentaire limité à timeout+untimeout), hiérarchie, durées, blacklist paginée, journalisation');
   await db.pool.end(); console.log('\nTESTS COMMANDES OK');
 })().catch((e) => { console.error('ÉCHEC', e); process.exit(1); });
